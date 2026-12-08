@@ -1,8 +1,9 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
+import { loadFavorites, loadPendingDelete } from '@/lib/library-state';
+import { resetReviewProgress } from '@/lib/review-progress';
 import { formatBytes, loadStorageStats, type StorageStats } from '@/lib/stats';
 import { theme } from '@/lib/theme';
 
@@ -23,14 +24,11 @@ export default function StatsScreen() {
   const loadStats = useCallback(async () => {
     setLoading(true);
 
-    const [storageStats, favoritesRaw, pendingDeleteRaw] = await Promise.all([
+    const [storageStats, favorites, pendingDelete] = await Promise.all([
       loadStorageStats(),
-      AsyncStorage.getItem('favorites'),
-      AsyncStorage.getItem('pendingDelete'),
+      loadFavorites(),
+      loadPendingDelete(),
     ]);
-
-    const favorites = favoritesRaw ? JSON.parse(favoritesRaw) : [];
-    const pendingDelete = pendingDeleteRaw ? JSON.parse(pendingDeleteRaw) : [];
 
     setStats({
       ...storageStats,
@@ -90,6 +88,19 @@ export default function StatsScreen() {
           <Text style={styles.statSub}>按已删除照片估算</Text>
         </View>
       </View>
+
+      <TouchableOpacity
+        style={styles.resetBtn}
+        onPress={() =>
+          Alert.alert('重置整理进度', '所有月份的进度圆环会回到 0%，照片本身不会受影响。', [
+            { text: '取消', style: 'cancel' },
+            { text: '重置', style: 'destructive', onPress: () => void resetReviewProgress() },
+          ])
+        }
+      >
+        <Text style={styles.resetText}>重置整理进度</Text>
+      </TouchableOpacity>
+      <Text style={styles.footnote}>空间按删除时手机上的原文件大小统计；只在 iCloud 里的照片无法计入。</Text>
     </ScrollView>
   );
 }
@@ -123,4 +134,7 @@ const styles = StyleSheet.create({
   statLabel: { color: theme.colors.muted, fontSize: 14, fontWeight: '600' },
   statValue: { color: theme.colors.text, fontSize: 28, fontWeight: 'bold', marginTop: 12 },
   statSub: { color: theme.colors.muted, fontSize: 13, marginTop: 8, lineHeight: 18 },
+  resetBtn: { marginTop: 24, borderRadius: 16, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
+  resetText: { color: theme.colors.accentDeep, fontWeight: '700', fontSize: 15 },
+  footnote: { color: theme.colors.muted, fontSize: 12, textAlign: 'center', marginTop: 12, lineHeight: 18 },
 });
