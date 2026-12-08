@@ -1,100 +1,103 @@
 # 📷 PhotoManager
 
-An iOS app to help you organize your photo library — browse by year and month, swipe to keep or delete, and manage deletions safely before they're permanent.
+An iOS app for cleaning up your photo library one photo at a time. Swipe left to delete, right to keep and up to favorite. Nothing is deleted until you confirm in the trash, and everything runs on your phone with no uploads.
+
+> **Install it on your iPhone → [docs/INSTALL.md](docs/INSTALL.md)** (EAS cloud build, TestFlight, or a local build with a free Apple ID, plus how to free Xcode disk space).
 
 ## Features
 
-- **Year/Month Grouping**: Home screen displays months as calendar cards with ring progress indicators and photo counts
-- **Overall Progress Bar**: Top of home screen shows total organization progress (reviewed / total photos)
-- **One-at-a-time Browsing**: Full-screen photo view per month, with ascending/descending sort toggle
-- **Swipe Gestures**: Swipe left to delete (red hint), swipe right to keep (green hint)
-- **Bottom Action Buttons**: Undo / Delete / Keep — prevents accidental actions
-- **Trash Management**: Deleted photos go to a pending list first; long-press to restore, confirm to permanently delete
-- **Auto-save Progress**: Every action is saved automatically — no data lost on unexpected exit
-- **Lazy Loading**: Photos load in batches to prevent memory crashes on large libraries
+| | |
+|---|---|
+| **Month grid** | Photos and videos grouped by year/month, with a progress ring per month and an overall progress bar. Pull down to refresh. |
+| **Continue where you left off** | "▶ 继续整理" jumps to the newest unfinished month. Reopening a month resumes at the first photo you haven't reviewed. |
+| **Swipe review** | ← delete · → keep · ↑ favorite, with haptic feedback. The next photo is pre-rendered underneath, so there's no loading flash. |
+| **Filters** | 全部 / 未整理 (unreviewed) / 截图 / Live / 视频, newest-first or oldest-first, and jump to photo #N. |
+| **Undo** | Steps back one photo and reverts what you did to it (delete mark, favorite, progress). |
+| **Trash** | Pending deletions in a grid: tap to preview, long-press to restore, "全部恢复" to restore all. One confirmation deletes everything (iOS keeps it in *Recently Deleted* for 30 days). |
+| **Screenshots tab** | Reviews all screenshots in one queue, with "move the rest to trash". |
+| **Similar tab** | Finds likely duplicates (same capture time or same name, *and* identical size and file size) and keeps the newest of each group in one tap. |
+| **Favorites** | Swipe-up favorites, mirrored to a **「PhotoManager 收藏」** album in the Photos app. |
+| **On This Day / Random** | Revisit the same date in past years, or review a random batch of unreviewed photos. |
+| **Stats** | Space freed, photos deleted, trash and favorites counts. Progress can be reset. |
+| **Limited access aware** | If you only granted access to some photos, a banner lets you add more. |
 
-## Project Structure
+## Performance notes
+
+- **One shared library index** (`lib/media-index.ts`). The library is scanned once into a lightweight in-memory list that every screen shares. It is re-scanned only when iOS reports photos were added or removed. Before, the home screen re-scanned on every visit, and the screenshots, random and similar screens each did their own full scan.
+- **No full-resolution decoding.** Images render with `expo-image` straight from `ph://` asset URIs, which iOS downsamples to the view size. There's no per-photo `getAssetInfoAsync` and no iCloud download just to show a card.
+- **Cheap progress saving.** Review progress lives in memory and is written in the background, batched and serialized, instead of re-reading and re-writing the whole JSON on every swipe.
+- **Duplicates without scanning everything.** Candidates are grouped by metadata first. Only the few that need it get a file-size lookup.
+
+## Project structure
 
 ```
 app/
-├── _layout.tsx        # Root layout, route registration
-├── index.tsx          # Home screen (year/month grid + progress bar)
-├── month.tsx          # Month detail screen (swipe interactions)
-└── trash.tsx          # Trash screen (pending deletions)
+├── _layout.tsx            # Root stack (gesture handler root)
+├── (tabs)/
+│   ├── _layout.tsx        # Bottom tabs
+│   ├── index.tsx          # Home: year/month grid, overall progress, continue button
+│   ├── screenshots.tsx    # Screenshot review queue
+│   ├── favorites.tsx      # Favorites grid + fullscreen preview
+│   ├── trash.tsx          # Pending deletions, restore, permanent delete
+│   ├── stats.tsx          # Space saved, counts, reset progress
+│   └── similar.tsx        # Likely duplicates
+├── month.tsx              # Swipe review for a month or a date range
+├── on-this-day.tsx        # Same day in previous years
+└── random.tsx             # Random batch review
+components/
+└── SwipeDeck.tsx          # Shared swipe card stack + action buttons
+hooks/
+└── useReviewSession.ts    # Shared swipe-review state: position, trash, favorites, undo
+lib/
+├── media-index.ts         # Cached library index + change listener
+├── review-progress.ts     # Reviewed-photo tracking (in-memory, persisted)
+├── library-state.ts       # Favorites / pending-delete storage, album sync
+├── stats.ts               # Space-saved stats, real file sizes
+└── theme.ts               # Colors
+docs/INSTALL.md            # All the ways to get the app on a phone
+scripts/clean-ios-cache.sh # Show/free regenerable Xcode build caches
+eas.json                   # EAS Build profiles (development / preview / production)
 ```
 
-## Tech Stack
+## Tech stack
 
-- [Expo](https://expo.dev) / React Native
-- `expo-media-library` — Read and delete photos from device library
-- `react-native-gesture-handler` — Swipe gesture handling
-- `react-native-reanimated` — Smooth animations
-- `react-native-svg` — Ring progress indicators
-- `@react-native-async-storage/async-storage` — Local data persistence
+Expo SDK 54 · React Native 0.81 (New Architecture) · expo-router · expo-media-library · expo-image · react-native-gesture-handler · react-native-reanimated · AsyncStorage · TypeScript (strict)
 
-## Getting Started
-
-### Install dependencies
+## Development
 
 ```bash
 npm install
+npm start            # Metro dev server. Open in the installed dev build (see docs/INSTALL.md)
+npm run check        # typecheck + lint
+npm run doctor       # expo-doctor: dependency / config health
 ```
 
-### Start the app
+| Script | What it does |
+|---|---|
+| `npm start` / `npm run start:clear` | Start Metro (`--clear` resets the bundler cache) |
+| `npm run ios:device` | Local dev-client build onto a USB-connected iPhone |
+| `npm run ios:release` | Local standalone Release build (no Metro needed on the phone) |
+| `npm run build:dev` / `build:preview` / `build:prod` | EAS cloud builds |
+| `npm run submit:ios` | Upload the latest production build to TestFlight |
+| `npm run typecheck` / `lint` / `check` | Static checks |
 
-```bash
-npx expo start --clear
-```
+You only need a new native build after adding or upgrading a native package or editing `app.json`. Everything else hot-reloads through `npm start`.
 
-### Run on your phone
+### Data stored on the device (AsyncStorage)
 
-1. Install [Expo Go](https://expo.dev/go) from the App Store
-2. Make sure your phone and computer are on the same WiFi
-3. Scan the QR code in the terminal with your phone camera
-
-> ⚠️ **Note**: Expo Go has memory limitations and may crash when processing large photo libraries. Building a development build is recommended for the best experience.
-
-### Build a local development version (recommended)
-
-```bash
-# Requires Xcode to be installed
-npx expo run:ios --device
-```
-
-## How to Use
-
-1. Open the app and grant photo library access
-2. Browse years and months on the home screen with progress rings
-3. Tap a month to enter photo review mode
-4. Swipe left = delete, swipe right = keep; or use the bottom buttons
-5. Tap the trash icon (top right) to view pending deletions
-6. In the trash screen, long-press a photo to restore it; tap confirm to permanently delete
+| Key | Contents |
+|---|---|
+| `reviewedAssetsByMonth` | `{ "YYYY-MM": [assetId, …] }`, which photos were reviewed |
+| `pendingDelete` | `[{ id, uri }]`, the trash |
+| `favorites` | `[{ id, uri }]` |
+| `storageStats_v1` | `{ deletedCount, savedBytes }` |
 
 ## Roadmap
 
-### ✅ v0.1 - Core Features
-- [x] Browse photos grouped by year and month
-- [x] Swipe left to delete, swipe right to keep
-- [x] Trash screen with batch deletion and restore
-- [x] Auto-save progress to prevent data loss
-- [x] Lazy loading for large photo libraries
-- [x] Overall progress bar and ring indicators
-- [x] Jump to specific photo index
-- [x] Sort by newest / oldest
-
-### 🚧 v0.2 - Stability
-- [ ] Build development version to remove Expo Go memory limits
-- [ ] Background processing for large libraries
-- [ ] Resume from last position automatically after crash
-
-### 🔮 v0.3 - Smart Features
-- [ ] Auto-detect duplicate photos
-- [ ] Filter by photo type (screenshots, live photos, etc.)
-- [ ] Batch select mode for quick deletion
-- [ ] iCloud sync support
-
-### 🔮 v0.4 - Polish
-- [ ] Dark / light theme
-- [ ] Haptic feedback on swipe
-- [ ] Statistics page (how many deleted, space saved)
-- [ ] iPad support
+- [x] v0.1: Month browsing, swipe keep/delete, trash with restore, auto-saved progress
+- [x] v0.2: Favorites, screenshots tab, filters, jump-to-index, on-this-day, random, stats, duplicates
+- [x] v0.3: Shared library index, expo-image rendering, resume-where-you-left-off, single-prompt delete, EAS build setup
+- [ ] Upgrade to the latest Expo SDK (would also make Expo Go usable again)
+- [ ] Visual near-duplicate detection (perceptual hashing)
+- [ ] Large-video finder sorted by size
+- [ ] Tab bar icons instead of emoji; English UI option
