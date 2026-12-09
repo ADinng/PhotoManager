@@ -1,10 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as MediaLibrary from 'expo-media-library';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Circle, Svg } from 'react-native-svg';
 
+import { getLibraryIndex, groupByMonth, isLibraryIndexStale, onLibraryChanged, type IndexedAsset } from '@/lib/media-index';
 import { getReviewedCountsForGroups } from '@/lib/review-progress';
 import { theme } from '@/lib/theme';
 
@@ -40,86 +41,109 @@ function RingProgress({ total, reviewed, size = 56 }: { total: number; reviewed:
   );
 }
 
+type MonthItem = { key: string; month: number; count: number; label: string };
+
 export default function HomeScreen() {
   const router = useRouter();
-  const [grouped, setGrouped] = useState<Record<string, MediaLibrary.Asset[]>>({});
-  const [loading, setLoading] = useState(false);
   const [permission, requestPermission] = MediaLibrary.usePermissions();
+  const [grouped, setGrouped] = useState<Record<string, IndexedAsset[]>>({});
   const [reviewedData, setReviewedData] = useState<Record<string, number>>({});
-  const loadedRef = useRef(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const correctReviewedData = useCallback(async (groups: Record<string, MediaLibrary.Asset[]>) => {
+  const recomputeCounts = useCallback(async (groups: Record<string, IndexedAsset[]>) => {
     try {
-      const corrected = await getReviewedCountsForGroups(groups);
-      setReviewedData(corrected);
+      setReviewedData(await getReviewedCountsForGroups(groups));
     } catch {}
   }, []);
 
-  const fetchAllGrouped = useCallback(async () => {
-    let allAssets: MediaLibrary.Asset[] = [];
-    let hasMore = true;
-    let after: string | null = null;
-    while (hasMore) {
-      const result = await MediaLibrary.getAssetsAsync({
-        mediaType: 'photo',
-        sortBy: [['creationTime', false]],
-        first: 500,
-        after,
-      });
-      allAssets = [...allAssets, ...result.assets];
-      hasMore = result.hasNextPage;
-      after = result.endCursor;
+  const load = useCallback(async (force = false) => {
+    try {
+      const cleaned = await AsyncStorage.getItem('dataCleared_v1');
+      if (!cleaned) {
+        await AsyncStorage.multiRemove(['reviewedData']);
+        await AsyncStorage.setItem('dataCleared_v1', 'true');
+      }
+      const assets = await getLibraryIndex({ force });
+      const groups = groupByMonth(assets);
+      setGrouped(groups);
+      await recomputeCounts(groups);
+    } catch (error) {
+      console.log('读取相册失败', error);
+    } finally {
+      setLoading(false);
     }
+  }, [recomputeCounts]);
 
-    const groups: Record<string, MediaLibrary.Asset[]> = {};
-    for (const asset of allAssets) {
-      const date = new Date(asset.creationTime);
-      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(asset);
-    }
-    return groups;
-  }, []);
-
-  const loadPhotos = useCallback(async () => {
-    setLoading(true);
-    loadedRef.current = true;
-    const cleaned = await AsyncStorage.getItem('dataCleared_v1');
-    if (!cleaned) {
-      await AsyncStorage.removeItem('reviewedData');
-      await AsyncStorage.setItem('dataCleared_v1', 'true');
-    }
-
-    const groups = await fetchAllGrouped();
-    setGrouped(groups);
-    await correctReviewedData(groups);
-    setLoading(false);
-  }, [correctReviewedData, fetchAllGrouped]);
-
-  const refreshCounts = useCallback(async () => {
-    const groups = await fetchAllGrouped();
-    setGrouped(groups);
-    await correctReviewedData(groups);
-  }, [correctReviewedData, fetchAllGrouped]);
-
+  // First load once permission is granted.
   useEffect(() => {
-    if (permission?.granted && !loadedRef.current) {
-      void loadPhotos();
+    if (permission?.granted) {
+      void load();
     }
-  }, [loadPhotos, permission?.granted]);
+  }, [load, permission?.granted]);
 
+  // Coming back to this tab: only rescan the library if it actually changed,
+  // otherwise just refresh the (cheap, in-memory) review counts.
   useFocusEffect(
     useCallback(() => {
-      if (permission?.granted && loadedRef.current) {
-        void refreshCounts();
+      if (!permission?.granted || loading) return;
+      if (isLibraryIndexStale()) {
+        void load();
+      } else {
+        void recomputeCounts(grouped);
       }
-    }, [permission?.granted, refreshCounts])
+    }, [grouped, load, loading, permission?.granted, recomputeCounts])
   );
 
-  if (!permission?.granted) {
+  // Photos added/removed while the app is open (e.g. new screenshot).
+  useEffect(() => {
+    if (!permission?.granted) return;
+    return onLibraryChanged(() => {
+      void load();
+    });
+  }, [load, permission?.granted]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await load(true);
+    setRefreshing(false);
+  }, [load]);
+
+  const { byYear, years, totalAssets, totalReviewed, nextMonth } = useMemo(() => {
+    const yearMap: Record<string, MonthItem[]> = {};
+    const keys = Object.keys(grouped).sort((a, b) => b.localeCompare(a));
+    let firstUnfinished: MonthItem | null = null;
+    for (const key of keys) {
+      const [year, month] = key.split('-');
+      const item: MonthItem = { key, month: parseInt(month, 10), count: grouped[key].length, label: `${parseInt(month, 10)}月` };
+      (yearMap[year] ??= []).push(item);
+      if (!firstUnfinished && (reviewedData[key] || 0) < item.count) {
+        firstUnfinished = item;
+      }
+    }
+    return {
+      byYear: yearMap,
+      years: Object.keys(yearMap).sort((a, b) => Number(b) - Number(a)),
+      totalAssets: Object.values(grouped).reduce((sum, items) => sum + items.length, 0),
+      totalReviewed: Object.values(reviewedData).reduce((sum, value) => sum + value, 0),
+      nextMonth: firstUnfinished as MonthItem | null,
+    };
+  }, [grouped, reviewedData]);
+
+  const openMonth = (item: MonthItem) => {
+    const year = item.key.split('-')[0];
+    router.push({ pathname: '/month', params: { key: item.key, label: `${year}/${item.label}` } });
+  };
+
+  if (!permission) {
+    return <View style={styles.center}><ActivityIndicator color={theme.colors.accent} /></View>;
+  }
+
+  if (!permission.granted) {
     return (
       <View style={styles.center}>
         <Text style={styles.title}>📷 需要访问你的相册</Text>
+        <Text style={styles.permissionSub}>照片只在你的手机上处理，不会上传到任何地方。</Text>
         <TouchableOpacity style={styles.button} onPress={requestPermission}>
           <Text style={styles.buttonText}>授权访问</Text>
         </TouchableOpacity>
@@ -131,69 +155,60 @@ export default function HomeScreen() {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color={theme.colors.accent} />
-        <Text style={styles.loadingText}>正在读取图片...</Text>
+        <Text style={styles.loadingText}>正在读取相册...</Text>
       </View>
     );
   }
 
-  const totalReviewed = Object.values(reviewedData).reduce((a: number, b: number) => a + b, 0);
-  const totalAssets = Object.values(grouped).reduce((a: number, b) => a + b.length, 0);
-
-  const byYear: Record<string, any[]> = {};
-  Object.keys(grouped)
-    .sort((a, b) => b.localeCompare(a))
-    .forEach(key => {
-      const [year, month] = key.split('-');
-      if (!byYear[year]) byYear[year] = [];
-      byYear[year].push({
-        key,
-        month: parseInt(month),
-        count: grouped[key].length,
-        label: `${parseInt(month)}月`,
-      });
-    });
-
-  const years = Object.keys(byYear).sort((a, b) => Number(b) - Number(a));
+  const limitedAccess = permission.accessPrivileges === 'limited';
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
-      {/* <Text style={styles.header}>我的照片</Text> */}
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={{ paddingBottom: 40 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.colors.accent} />}
+    >
       <View style={styles.topBar}>
         <Text style={styles.header}>我的照片</Text>
+        {limitedAccess ? (
+          <TouchableOpacity style={styles.limitedBanner} onPress={() => void MediaLibrary.presentPermissionsPickerAsync()}>
+            <Text style={styles.limitedText}>⚠️ 只授权了部分照片，点这里选择更多（或在设置中允许访问全部照片）</Text>
+          </TouchableOpacity>
+        ) : null}
         <View style={styles.quickActions}>
-          <TouchableOpacity
-            style={styles.memoryBtn}
-            onPress={() => router.push({ pathname: '/on-this-day', params: { years: years.join(',') } })}
-          >
+          <TouchableOpacity style={styles.memoryBtn} onPress={() => router.push('/on-this-day')}>
             <Text style={styles.memoryBtnText}>🕰 当年今日</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.randomBtn}
-            onPress={() => router.push('/random')}
-          >
+          <TouchableOpacity style={styles.randomBtn} onPress={() => router.push('/random')}>
             <Text style={styles.randomBtnText}>🎲 随机发现</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.favBtn}
-            onPress={() => router.push('/favorites')}
-          >
+          <TouchableOpacity style={styles.favBtn} onPress={() => router.push('/favorites')}>
             <Text style={styles.favBtnText}>⭐ 收藏</Text>
           </TouchableOpacity>
         </View>
         <View style={styles.totalProgress}>
           <View style={styles.totalRow}>
             <Text style={styles.totalLabel}>总进度</Text>
-            <Text style={styles.totalCount}>
-              {totalReviewed} / {totalAssets} 张
-            </Text>
+            <Text style={styles.totalCount}>{totalReviewed} / {totalAssets} 张</Text>
           </View>
           <View style={styles.progressBarBg}>
             <View style={[styles.progressBarFill, {
-              width: `${Math.min(totalAssets === 0 ? 0 : totalReviewed / totalAssets * 100, 100)}%`
+              width: `${Math.min(totalAssets === 0 ? 0 : (totalReviewed / totalAssets) * 100, 100)}%`,
             }]} />
           </View>
+          {nextMonth ? (
+            <TouchableOpacity style={styles.continueBtn} onPress={() => openMonth(nextMonth)}>
+              <Text style={styles.continueText}>▶ 继续整理 {nextMonth.key.replace('-', '/')}</Text>
+            </TouchableOpacity>
+          ) : totalAssets > 0 ? (
+            <Text style={styles.allDoneText}>🎉 所有月份都整理完了</Text>
+          ) : null}
         </View>
       </View>
+
+      {years.length === 0 ? (
+        <Text style={styles.emptyText}>相册里还没有照片</Text>
+      ) : null}
 
       {years.map(year => (
         <View key={year} style={styles.yearBlock}>
@@ -201,16 +216,14 @@ export default function HomeScreen() {
           <View style={styles.monthGrid}>
             {byYear[year].map(item => {
               const reviewed = reviewedData[item.key] || 0;
-              const total = item.count;
-              const done = reviewed >= total;
-
+              const done = reviewed >= item.count;
               return (
                 <TouchableOpacity
                   key={item.key}
                   style={[styles.monthCard, done && styles.monthCardDone]}
-                  onPress={() => router.push({ pathname: '/month', params: { key: item.key, label: `${year}/${item.label}` } })}
+                  onPress={() => openMonth(item)}
                 >
-                  <RingProgress total={total} reviewed={reviewed} size={56} />
+                  <RingProgress total={item.count} reviewed={reviewed} size={56} />
                   <Text style={[styles.monthNum, done && styles.monthNumDone]}>{item.label}</Text>
                   <Text style={[styles.monthCount, done && styles.monthCountDone]}>{item.count} 张</Text>
                 </TouchableOpacity>
@@ -271,4 +284,11 @@ const styles = StyleSheet.create({
   memoryBtnText: { color: theme.colors.accentDeep, fontWeight: 'bold' },
   randomBtn: { backgroundColor: theme.colors.secondarySoft, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 999 },
   randomBtnText: { color: theme.colors.secondary, fontWeight: 'bold' },
+  permissionSub: { color: theme.colors.muted, fontSize: 14, textAlign: 'center', paddingHorizontal: 40 },
+  limitedBanner: { backgroundColor: '#FFF1D6', borderRadius: 14, padding: 12, marginTop: 8, borderWidth: 1, borderColor: '#F0D9A8' },
+  limitedText: { color: '#8A6418', fontSize: 13, lineHeight: 18 },
+  continueBtn: { marginTop: 14, backgroundColor: theme.colors.accent, borderRadius: 999, paddingVertical: 11, alignItems: 'center' },
+  continueText: { color: theme.colors.white, fontSize: 15, fontWeight: '700' },
+  allDoneText: { marginTop: 12, color: theme.colors.secondary, fontSize: 14, fontWeight: '700', textAlign: 'center' },
+  emptyText: { color: theme.colors.muted, fontSize: 15, textAlign: 'center', marginTop: 40 },
 });

@@ -1,4 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { File } from 'expo-file-system';
+import * as MediaLibrary from 'expo-media-library';
 
 const STORAGE_STATS_KEY = 'storageStats_v1';
 
@@ -56,4 +58,30 @@ export function formatBytes(bytes: number): string {
   }
 
   return `${size.toFixed(size >= 100 ? 0 : size >= 10 ? 1 : 2)} ${units[unitIndex]}`;
+}
+
+/**
+ * expo-media-library does not expose file sizes, so read the size of the
+ * local file instead. Returns 0 for iCloud-only assets (we never trigger a
+ * download just to measure).
+ */
+export async function getAssetFileSize(id: string): Promise<number> {
+  try {
+    const info = await MediaLibrary.getAssetInfoAsync(id, { shouldDownloadFromNetwork: false });
+    if (!info.localUri) return 0;
+    const size = new File(info.localUri.split('#')[0]).size;
+    return typeof size === 'number' && Number.isFinite(size) ? size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Sum of file sizes, looked up a few at a time. */
+export async function sumFileSizes(ids: string[], concurrency = 16): Promise<number> {
+  let total = 0;
+  for (let i = 0; i < ids.length; i += concurrency) {
+    const sizes = await Promise.all(ids.slice(i, i + concurrency).map(getAssetFileSize));
+    total += sizes.reduce((a, b) => a + b, 0);
+  }
+  return total;
 }

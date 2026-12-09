@@ -1,436 +1,171 @@
-import * as MediaLibrary from 'expo-media-library';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Dimensions, Image, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
-import { loadFavorites, loadPendingDelete, saveFavorites, savePendingDelete, type AssetRef } from '@/lib/library-state';
-import { getMonthKeyForTimestamp, markAssetReviewed, unmarkAssetReviewed } from '@/lib/review-progress';
+import { ReviewActions, SwipeDeck } from '@/components/SwipeDeck';
+import { useReviewSession } from '@/hooks/useReviewSession';
+import { getLibraryIndex, getMonthKey, type IndexedAsset } from '@/lib/media-index';
+import { getReviewedLookup } from '@/lib/review-progress';
 
-const { width: SW, height: SH } = Dimensions.get('window');
-const SWIPE_THRESHOLD = 80;
-const FILTER_OPTIONS = ['all', 'screenshots', 'live', 'videos', 'burst'] as const;
-
+const FILTER_OPTIONS = ['all', 'unreviewed', 'screenshots', 'live', 'videos'] as const;
 type FilterType = (typeof FILTER_OPTIONS)[number];
 
-function getFilterLabel(filter: FilterType) {
-  switch (filter) {
-    case 'screenshots':
-      return '截图';
-    case 'live':
-      return 'Live';
-    case 'videos':
-      return '视频';
-    case 'burst':
-      return '连拍';
-    default:
-      return '全部';
-  }
-}
+const FILTER_LABELS: Record<FilterType, string> = {
+  all: '全部',
+  unreviewed: '未整理',
+  screenshots: '截图',
+  live: 'Live',
+  videos: '视频',
+};
 
-function matchesFilter(asset: any, filter: FilterType) {
-  const subtypes = asset.mediaSubtypes || [];
-
+function matchesFilter(asset: IndexedAsset, filter: FilterType, isReviewed: (a: IndexedAsset) => boolean) {
   switch (filter) {
+    case 'unreviewed':
+      return !isReviewed(asset);
     case 'screenshots':
-      return subtypes.includes('screenshot');
+      return asset.mediaSubtypes.includes('screenshot');
     case 'live':
-      return subtypes.includes('livePhoto');
+      return asset.mediaSubtypes.includes('livePhoto');
     case 'videos':
       return asset.mediaType === 'video';
-    case 'burst':
-      return subtypes.includes('burst');
     default:
       return true;
   }
 }
 
-function sortAssets(assets: any[], sortAsc: boolean) {
-  return [...assets].sort((a, b) => (
-    sortAsc ? a.creationTime - b.creationTime : b.creationTime - a.creationTime
-  ));
-}
-
-function SwipeablePhoto({ asset, onDelete, onKeep, onFavorite, onUriLoaded }) {
-  const [uri, setUri] = useState(null);
-  const translateX = useSharedValue(0);
-  const translateY = useSharedValue(0);
-  const opacity = useSharedValue(1);
-
-  const deleteHintStyle = useAnimatedStyle(() => ({
-    opacity: translateX.value < -30 ? Math.min((-translateX.value - 30) / 50, 1) : 0,
-  }));
-
-  const keepHintStyle = useAnimatedStyle(() => ({
-    opacity: translateX.value > 30 ? Math.min((translateX.value - 30) / 50, 1) : 0,
-  }));
-
-  const favoriteHintStyle = useAnimatedStyle(() => ({
-    opacity: translateY.value < -30 ? Math.min((-translateY.value - 30) / 50, 1) : 0,
-  }));
-  useEffect(() => {
-    translateX.value = 0;
-    translateY.value = 0;
-    opacity.value = 1;
-    MediaLibrary.getAssetInfoAsync(asset).then(info => {
-      const u = info.localUri || info.uri;
-      setUri(u);
-      onUriLoaded(asset.id, u);
-    });
-  }, [asset, onUriLoaded, opacity, translateX, translateY]);
-
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: translateX.value },
-      { translateY: translateY.value },
-    ],
-    opacity: opacity.value,
-  }));
-
-  const pan = Gesture.Pan()
-  .activeOffsetX([-10, 10])
-  .activeOffsetY([-10, 10])
-  .onUpdate((e) => {
-    if (Math.abs(e.translationY) > Math.abs(e.translationX)) {
-      translateY.value = e.translationY;
-    } else {
-      translateX.value = e.translationX;
-    }
-  })
-  .onEnd((e) => {
-    if (Math.abs(e.translationY) > Math.abs(e.translationX) && e.translationY < -SWIPE_THRESHOLD) {
-      // 上滑收藏
-      translateY.value = withTiming(-SH, { duration: 250 });
-      opacity.value = withTiming(0, { duration: 250 });
-      runOnJS(onFavorite)(asset, uri);
-    } else if (e.translationX < -SWIPE_THRESHOLD) {
-      translateX.value = withTiming(-SW * 1.5, { duration: 250 });
-      opacity.value = withTiming(0, { duration: 250 });
-      runOnJS(onDelete)(asset, uri);
-    } else if (e.translationX > SWIPE_THRESHOLD) {
-      translateX.value = withTiming(SW * 1.5, { duration: 250 });
-      opacity.value = withTiming(0, { duration: 250 });
-      runOnJS(onKeep)(asset, uri);
-    } else {
-      translateX.value = withSpring(0, { damping: 15 });
-      translateY.value = withSpring(0, { damping: 15 });
-    }
-  });
-
-  if (!uri) {
-    return (
-      <View style={styles.card}>
-        <Text style={{ color: 'white' }}>加载中...</Text>
-      </View>
-    );
-  }
-
-  return (
-    <GestureDetector gesture={pan}>
-      <Animated.View style={[styles.card, animatedStyle]}>
-        {asset.mediaType === 'video' ? (
-          <View style={styles.videoCard}>
-            <Text style={styles.videoIcon}>🎬</Text>
-            <Text style={styles.videoTitle}>视频文件</Text>
-            <Text style={styles.videoSub}>当前可继续执行保留、删除、收藏操作</Text>
-          </View>
-        ) : (
-          <Image source={{ uri }} style={styles.cardImage} resizeMode="contain" />
-        )}
-        <Animated.View style={[styles.hintBadge, styles.hintLeft, deleteHintStyle]}>
-          <Text style={styles.hintText}>🗑 删除</Text>
-        </Animated.View>
-        <Animated.View style={[styles.hintBadge, styles.hintRight, keepHintStyle]}>
-          <Text style={styles.hintText}>✓ 保存</Text>
-        </Animated.View>
-        <Animated.View style={[styles.hintBadge, styles.hintTop, favoriteHintStyle]}>
-            <Text style={styles.hintText}>⭐ 收藏</Text>
-        </Animated.View>
-      </Animated.View>
-    </GestureDetector>
-  );
+function firstParam(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
 }
 
 export default function MonthScreen() {
-  const { key, label, start, end } = useLocalSearchParams();
+  const params = useLocalSearchParams<{ key?: string; label?: string; start?: string; end?: string }>();
+  const key = firstParam(params.key);
+  const label = firstParam(params.label) ?? '';
+  const start = firstParam(params.start);
+  const end = firstParam(params.end);
   const router = useRouter();
-  const [allAssets, setAllAssets] = useState<any[]>([]);
-  const [photos, setPhotos] = useState([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [deleted, setDeleted] = useState<AssetRef[]>([]);
-  const [favorites, setFavorites] = useState<AssetRef[]>([]);
+
+  const [allAssets, setAllAssets] = useState<IndexedAsset[]>([]);
   const [loading, setLoading] = useState(true);
-  const [totalCount, setTotalCount] = useState(0);
   const [filterType, setFilterType] = useState<FilterType>('all');
-  const [filterCounts, setFilterCounts] = useState<Record<FilterType, number>>({
-    all: 0,
-    screenshots: 0,
-    live: 0,
-    videos: 0,
-    burst: 0,
-  });
+  const [startIndex, setStartIndex] = useState<number | null>(null);
   const [sortAsc, setSortAsc] = useState(false);
   const [showJump, setShowJump] = useState(false);
   const [jumpInput, setJumpInput] = useState('');
-  const uriCacheRef = useRef<Record<string, string>>({});
-  const sessionReviewedRef = useRef(new Map<string, string>());
-  const pendingDeleteReadyRef = useRef(false);
-  const [lastDeleted, setLastDeleted] = useState(0);
+  const isReviewedRef = useRef<(asset: IndexedAsset) => boolean>(() => false);
 
-  useFocusEffect(
-    useCallback(() => {
-      pendingDeleteReadyRef.current = false;
-      Promise.all([loadPendingDelete(), loadFavorites()]).then(([pendingDelete, favoriteItems]) => {
-        if (pendingDelete.length === 0 && deleted.length > 0) {
-          setLastDeleted(deleted.length);
-        }
-        setDeleted(pendingDelete);
-        setFavorites(favoriteItems);
-        pendingDeleteReadyRef.current = true;
-      });
-    }, [deleted.length])
-  );
-
+  // Load this month's assets from the shared in-memory index (no extra library scan).
   useEffect(() => {
-    if (!pendingDeleteReadyRef.current) {
-      return;
-    }
+    let cancelled = false;
+    (async () => {
+      const [index, lookup] = await Promise.all([getLibraryIndex(), getReviewedLookup()]);
+      const rangeStart = start ? Number(start) : NaN;
+      const rangeEnd = end ? Number(end) : NaN;
+      const inRange = Number.isFinite(rangeStart) && Number.isFinite(rangeEnd)
+        ? (asset: IndexedAsset) => asset.creationTime >= rangeStart && asset.creationTime <= rangeEnd
+        : (asset: IndexedAsset) => getMonthKey(asset.creationTime) === key;
+      const assets = index.filter(inRange);
+      if (cancelled) return;
+      isReviewedRef.current = lookup;
+      setAllAssets(assets);
+      // Resume where you left off: start at the first photo you haven't reviewed yet.
+      const sorted = [...assets].sort((a, b) => b.creationTime - a.creationTime);
+      const firstUnreviewed = sorted.findIndex(asset => !lookup(asset));
+      setStartIndex(firstUnreviewed === -1 ? sorted.length : firstUnreviewed);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [end, key, start]);
 
-    if (deleted.length > 0) {
-      void savePendingDelete(deleted);
-    } else {
-      void savePendingDelete([]);
-    }
-  }, [deleted]);
-
-  useEffect(() => {
-    if (allAssets.length === 0) {
-      return;
-    }
-
-    const filteredAssets = sortAssets(
-      allAssets.filter(asset => matchesFilter(asset, filterType)),
-      sortAsc
-    );
-
-    setPhotos(filteredAssets);
-    setTotalCount(filteredAssets.length);
-    setCurrentIndex(0);
-    uriCacheRef.current = {};
-    sessionReviewedRef.current = new Map<string, string>();
+  // The working list is frozen when the filter/sort changes, so reviewing a photo
+  // under the "unreviewed" filter doesn't make the list jump around.
+  const photos = useMemo(() => {
+    const filtered = allAssets.filter(asset => matchesFilter(asset, filterType, isReviewedRef.current));
+    return filtered.sort((a, b) => (sortAsc ? a.creationTime - b.creationTime : b.creationTime - a.creationTime));
   }, [allAssets, filterType, sortAsc]);
 
+  const review = useReviewSession(photos);
+  const { currentIndex, setCurrentIndex, deleted, deletedIds, favoriteIds, lastDeleted } = review;
+
+  const filterCounts = useMemo(() => {
+    const counts = {} as Record<FilterType, number>;
+    for (const option of FILTER_OPTIONS) {
+      counts[option] = allAssets.filter(asset => matchesFilter(asset, option, isReviewedRef.current)).length;
+    }
+    return counts;
+    // filterCounts for "unreviewed" are recomputed whenever the list or index moves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allAssets, currentIndex]);
+
+  // Resume where you left off once the month has loaded.
   useEffect(() => {
-    if (!loading) {
-      setCurrentIndex(0);
-      uriCacheRef.current = {};
-      sessionReviewedRef.current = new Map<string, string>();
+    if (startIndex !== null) {
+      setCurrentIndex(startIndex);
+      setStartIndex(null);
+      setLoading(false);
     }
-  }, [loading]);
+  }, [setCurrentIndex, startIndex]);
 
-  const loadMonthPhotos = useCallback(async () => {
-    setLoading(true);
-    const queryStart = typeof start === 'string' ? Number(start) : NaN;
-    const queryEnd = typeof end === 'string' ? Number(end) : NaN;
-    const hasCustomRange = Number.isFinite(queryStart) && Number.isFinite(queryEnd);
-    const [year, month] = typeof key === 'string' ? key.split('-').map(Number) : [NaN, NaN];
-    const rangeStart = hasCustomRange ? queryStart : new Date(year, month - 1, 1).getTime();
-    const rangeEnd = hasCustomRange ? queryEnd : new Date(year, month, 0, 23, 59, 59).getTime();
-    let allMonthAssets: any[] = [];
-    let hasMore = true;
-    let after: string | null = null;
+  const changeView = (next: { filter?: FilterType; sortAsc?: boolean }) => {
+    if (next.filter !== undefined) setFilterType(next.filter);
+    if (next.sortAsc !== undefined) setSortAsc(next.sortAsc);
+    review.resetSession();
+  };
 
-    while (hasMore) {
-      const result = await MediaLibrary.getAssetsAsync({
-        mediaType: ['photo', 'video'],
-        createdAfter: rangeStart,
-        createdBefore: rangeEnd,
-        first: 500,
-        after,
-      });
+  function goToTrash() {
+    router.navigate('/(tabs)/trash');
+  }
 
-      allMonthAssets = [...allMonthAssets, ...result.assets];
-      hasMore = result.hasNextPage;
-      after = result.endCursor;
+  function submitJump() {
+    const num = parseInt(jumpInput, 10);
+    if (!Number.isNaN(num) && num >= 1 && num <= photos.length) {
+      setCurrentIndex(num - 1);
     }
-
-    const counts: Record<FilterType, number> = {
-      all: allMonthAssets.length,
-      screenshots: allMonthAssets.filter(asset => matchesFilter(asset, 'screenshots')).length,
-      live: allMonthAssets.filter(asset => matchesFilter(asset, 'live')).length,
-      videos: allMonthAssets.filter(asset => matchesFilter(asset, 'videos')).length,
-      burst: allMonthAssets.filter(asset => matchesFilter(asset, 'burst')).length,
-    };
-
-    const filteredAssets = sortAssets(
-      allMonthAssets.filter(asset => matchesFilter(asset, filterType)),
-      sortAsc
-    );
-
-    setAllAssets(allMonthAssets);
-    setFilterCounts(counts);
-    setPhotos(filteredAssets);
-    setTotalCount(filteredAssets.length);
-    setLoading(false);
-  }, [end, filterType, key, sortAsc, start]);
-
-  useEffect(() => {
-    void loadMonthPhotos();
-  }, [loadMonthPhotos]);
-
-  async function markReviewed(asset) {
-    const monthKey = getMonthKeyForTimestamp(asset.creationTime);
-    if (!monthKey) return;
-
-    const added = await markAssetReviewed(monthKey, asset.id);
-    if (added) {
-      sessionReviewedRef.current.set(asset.id, monthKey);
-    }
+    setShowJump(false);
+    setJumpInput('');
   }
-
-  function isDeleted(assetId: string) {
-    return deleted.some(item => item.id === assetId);
-  }
-
-  function isFavorited(assetId: string) {
-    return favorites.some(item => item.id === assetId);
-  }
-
-  function updateDeleted(nextItems: AssetRef[]) {
-    setDeleted(nextItems);
-    void savePendingDelete(nextItems);
-  }
-
-  async function handleDelete(asset, uri?: string) {
-    const finalUri = uri || uriCacheRef.current[asset.id] || asset.uri;
-    const nextItems = [...deleted, { id: asset.id, uri: finalUri }];
-    updateDeleted(nextItems);
-    await markReviewed(asset);
-    setCurrentIndex(prev => prev + 1);
-  }
-
-  function unselectDelete(assetId: string) {
-    updateDeleted(deleted.filter(item => item.id !== assetId));
-  }
-
-  async function handleKeep(asset, uri?: string) {
-    await markReviewed(asset);
-    setCurrentIndex(prev => prev + 1);
-  }
-
-async function handleFavorite(asset, uri?: string) {
-    const finalUri = uri || uriCacheRef.current[asset.id] || asset.uri;
-    const newFav = { id: asset.id, uri: finalUri };
-    
-    const existing = await loadFavorites();
-    if (existing.some((f: any) => f.id === asset.id)) {
-        setCurrentIndex(prev => prev + 1);
-        return;
-    }
-    
-    existing.push(newFav);
-    await saveFavorites(existing);
-    setFavorites(existing);
-    // 同步到 iOS 系统相册收藏
-    try {
-      await MediaLibrary.addAssetsToAlbumAsync(
-        [asset.id],
-        'Favorites',
-        false
-      );
-    } catch (e) {
-      console.log('同步系统收藏失败', e);
-    }
-
-    await markReviewed(asset);
-    setCurrentIndex(prev => prev + 1);
-  }
-
-  async function unselectFavorite(assetId: string) {
-    const updated = favorites.filter(item => item.id !== assetId);
-    setFavorites(updated);
-    await saveFavorites(updated);
-  }
-  async function handleUndo() {
-    if (currentIndex === 0) return;
-    const prevPhoto = photos[currentIndex - 1];
-    updateDeleted(deleted.filter(item => item.id !== prevPhoto.id));
-
-    const monthKey = sessionReviewedRef.current.get(prevPhoto.id);
-    if (monthKey) {
-      await unmarkAssetReviewed(monthKey, prevPhoto.id);
-      sessionReviewedRef.current.delete(prevPhoto.id);
-    }
-
-    setCurrentIndex(prev => prev - 1);
-  }
-
-  const current = photos[currentIndex];
-  const currentDeleted = current ? isDeleted(current.id) : false;
-  const currentFavorited = current ? isFavorited(current.id) : false;
 
   if (loading) {
     return (
-      <View style={styles.center}>
-        <Text style={{ color: 'white' }}>加载中...</Text>
+      <View style={[styles.container, styles.center]}>
+        <ActivityIndicator color="white" />
       </View>
     );
   }
+
+  const current = photos[currentIndex];
+  const total = photos.length;
 
   return (
     <View style={styles.container}>
       <View style={styles.headerRow}>
-        <View style={styles.headerLeft}>
-          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-            <Text style={styles.back}>← 返回</Text>
-          </TouchableOpacity>
-          <View style={styles.titleWrap}>
-            <Text style={styles.monthTitle} numberOfLines={1}>{label}</Text>
-            <Text style={styles.monthSub}>按月份整理你的照片</Text>
-          </View>
-        </View>
-
-        <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.sortBtn}
-            onPress={() => setSortAsc(prev => !prev)}
-          >
-            <Text style={styles.sortText}>{sortAsc ? '旧 → 新' : '新 → 旧'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.jumpBtnTrigger} onPress={() => setShowJump(true)}>
-            <Text style={styles.jumpTriggerText}>{currentIndex + 1}/{totalCount || photos.length} ✎</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.trashBtn, deleted.length > 0 && styles.trashBtnActive]}
-            onPress={async () => {
-              if (deleted.length === 0) return;
-              await savePendingDelete(deleted);
-              router.navigate('/(tabs)/trash');
-            }}
-          >
-            <Text style={styles.trashText}>🗑 {deleted.length}</Text>
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity style={styles.pill} onPress={() => router.back()}>
+          <Text style={styles.back}>← 返回</Text>
+        </TouchableOpacity>
+        <Text style={styles.monthTitle} numberOfLines={1}>{label}</Text>
+        <TouchableOpacity style={styles.pill} onPress={() => changeView({ sortAsc: !sortAsc })}>
+          <Text style={styles.pillText}>{sortAsc ? '旧→新' : '新→旧'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.pill} onPress={() => setShowJump(true)}>
+          <Text style={styles.pillText}>{Math.min(currentIndex + 1, total)}/{total}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.pill, deleted.length > 0 && styles.trashActive]} onPress={goToTrash}>
+          <Text style={styles.pillText}>🗑 {deleted.length}</Text>
+        </TouchableOpacity>
       </View>
 
-      <ScrollView
-        horizontal
-        style={styles.filterScroll}
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterRow}
-      >
+      <ScrollView horizontal style={styles.filterScroll} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
         {FILTER_OPTIONS.map(option => {
           const active = filterType === option;
           return (
             <TouchableOpacity
               key={option}
               style={[styles.filterChip, active && styles.filterChipActive]}
-              onPress={() => setFilterType(option)}
+              onPress={() => changeView({ filter: option })}
             >
               <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                {getFilterLabel(option)} · {filterCounts[option]}
+                {FILTER_LABELS[option]} · {filterCounts[option]}
               </Text>
             </TouchableOpacity>
           );
@@ -439,135 +174,85 @@ async function handleFavorite(asset, uri?: string) {
 
       {current ? (
         <>
-          <View style={styles.cardArea}>
-            <SwipeablePhoto
-              key={current.id}
-              asset={current}
-              onDelete={handleDelete}
-              onKeep={handleKeep}
-              onFavorite={handleFavorite}
-              onUriLoaded={(id, uri) => { uriCacheRef.current[id] = uri; }}
-            />
-          </View>
-          <View style={styles.btnRow}>
-            <TouchableOpacity style={[styles.btn, styles.btnUndo]} onPress={handleUndo}>
-              <Text style={styles.btnText}>↩ 返回</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.btn, styles.btnDelete, currentDeleted && styles.btnDeleteActive]}
-              onPress={() => {
-                if (currentDeleted) {
-                  unselectDelete(current.id);
-                  return;
-                }
-                void handleDelete(current);
-              }}
-            >
-              <Text style={styles.btnText}>🗑 删除</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.btn, styles.btnFavorite, currentFavorited && styles.btnFavoriteActive]}
-              onPress={() => {
-                if (currentFavorited) {
-                  void unselectFavorite(current.id);
-                  return;
-                }
-                void handleFavorite(current);
-              }}
-            >
-                <Text style={styles.btnText}>⭐ 收藏</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.btn, styles.btnKeep]} onPress={() => handleKeep(current)}>
-              <Text style={styles.btnText}>✓ 保存</Text>
-            </TouchableOpacity>
-          </View>
+          <SwipeDeck
+            current={current}
+            next={photos[currentIndex + 1]}
+            upcoming={photos.slice(currentIndex + 2, currentIndex + 5)}
+            onDelete={review.onDelete}
+            onKeep={review.onKeep}
+            onFavorite={review.onFavorite}
+            showDate={!!start}
+          />
+          <ReviewActions
+            canUndo={currentIndex > 0}
+            deleteActive={deletedIds.has(current.id)}
+            favoriteActive={favoriteIds.has(current.id)}
+            onUndo={review.onUndo}
+            onDelete={() => review.toggleDelete(current)}
+            onFavorite={() => review.toggleFavorite(current)}
+            onKeep={() => review.onKeep(current)}
+          />
         </>
       ) : (
         <View style={styles.center}>
-            <Text style={styles.doneText}>
-              {filterCounts[filterType] === 0
-                ? `暂无${getFilterLabel(filterType)}内容`
-                : lastDeleted > 0 && deleted.length === 0
-                  ? '🎉 全部处理完毕！'
-                  : '✅ 全部选择完毕！'}
-            </Text>
-            <Text style={styles.doneSubText}>
-            {filterCounts[filterType] === 0
+          <Text style={styles.doneText}>
+            {total === 0
+              ? `没有${FILTER_LABELS[filterType]}内容`
+              : lastDeleted > 0 && deleted.length === 0
+                ? '🎉 全部处理完毕！'
+                : '✅ 这一组看完了！'}
+          </Text>
+          <Text style={styles.doneSubText}>
+            {total === 0
               ? '切换上方筛选可以查看别的类型'
               : deleted.length > 0
-                ? `待删除 ${deleted.length} 张`
+                ? `垃圾桶里有 ${deleted.length} 张等待确认`
                 : lastDeleted > 0
                   ? `已删除 ${lastDeleted} 张`
                   : ''}
           </Text>
-          {deleted.length > 0 && (
-            <TouchableOpacity
-              style={styles.confirmBtn}
-              onPress={async () => {
-                await savePendingDelete(deleted);
-                router.navigate('/(tabs)/trash');
-              }}
-            >
-              <Text style={styles.confirmText}>确认删除 ({deleted.length}张)</Text>
+          {deleted.length > 0 ? (
+            <TouchableOpacity style={styles.confirmBtn} onPress={goToTrash}>
+              <Text style={styles.confirmText}>去垃圾桶确认删除 ({deleted.length})</Text>
             </TouchableOpacity>
-          )}
-          <TouchableOpacity
-            style={[styles.confirmBtn, { backgroundColor: '#555', marginTop: 12 }]}
-            onPress={() => router.back()}
-          >
+          ) : null}
+          {total > 0 ? (
+            <TouchableOpacity style={[styles.confirmBtn, styles.secondaryBtn]} onPress={() => setCurrentIndex(0)}>
+              <Text style={styles.confirmText}>从头再看一遍</Text>
+            </TouchableOpacity>
+          ) : null}
+          <TouchableOpacity style={[styles.confirmBtn, styles.secondaryBtn]} onPress={() => router.back()}>
             <Text style={styles.confirmText}>返回</Text>
           </TouchableOpacity>
         </View>
       )}
 
-        {showJump && (
+      {showJump ? (
         <View style={styles.jumpOverlay}>
-            <View style={styles.jumpBox}>
+          <View style={styles.jumpBox}>
             <Text style={styles.jumpTitle}>跳转到第几张？</Text>
-            <Text style={styles.jumpSub}>共 {totalCount || photos.length} 张</Text>
+            <Text style={styles.jumpSub}>共 {total} 张</Text>
             <TextInput
-                style={styles.jumpInput}
-                keyboardType="number-pad"
-                placeholder="输入数字"
-                placeholderTextColor="#666"
-                value={jumpInput}
-                onChangeText={setJumpInput}
-                autoFocus
+              style={styles.jumpInput}
+              keyboardType="number-pad"
+              placeholder="输入数字"
+              placeholderTextColor="#666"
+              value={jumpInput}
+              onChangeText={setJumpInput}
+              onSubmitEditing={submitJump}
+              autoFocus
             />
             <View style={styles.jumpBtns}>
-                <TouchableOpacity
-                style={[styles.jumpBtn, { backgroundColor: '#555' }]}
-                onPress={() => { setShowJump(false); setJumpInput(''); }}
-                >
+              <TouchableOpacity style={[styles.jumpBtn, { backgroundColor: '#555' }]} onPress={() => { setShowJump(false); setJumpInput(''); }}>
                 <Text style={styles.jumpBtnText}>取消</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                style={[styles.jumpBtn, { backgroundColor: '#007AFF' }]}
-                onPress={async () => {
-                    const num = parseInt(jumpInput);
-                    const max = totalCount || photos.length;
-                    if (!isNaN(num) && num >= 1 && num <= max) {
-                      const targetIndex = num - 1;
-                      // 如果目标位置超过已加载的照片，先加载到那个位置
-                      if (targetIndex >= photos.length) {
-                        const filteredAssets = sortAssets(
-                          allAssets.filter(asset => matchesFilter(asset, filterType)),
-                          sortAsc
-                        );
-                        setPhotos(filteredAssets);
-                      }
-                      setCurrentIndex(targetIndex);
-                    }
-                    setShowJump(false);
-                    setJumpInput('');
-                  }}
-                >
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.jumpBtn, { backgroundColor: '#007AFF' }]} onPress={submitJump}>
                 <Text style={styles.jumpBtnText}>跳转</Text>
-                </TouchableOpacity>
+              </TouchableOpacity>
             </View>
-            </View>
+          </View>
         </View>
-        )}
+      ) : null}
     </View>
   );
 }
@@ -575,75 +260,24 @@ async function handleFavorite(asset, uri?: string) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#111', paddingTop: 60 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
-  headerRow: { paddingHorizontal: 16, paddingBottom: 8, gap: 10 },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  backBtn: { backgroundColor: '#222', paddingHorizontal: 12, paddingVertical: 10, borderRadius: 999, alignSelf: 'flex-start' },
-  back: { color: '#80B3FF', fontSize: 14, fontWeight: '700' },
-  titleWrap: { flex: 1, minWidth: 0 },
-  monthTitle: { color: 'white', fontSize: 18, fontWeight: '700' },
-  monthSub: { color: '#777', fontSize: 12, marginTop: 3 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-  sortBtn: { backgroundColor: '#2A2A2A', paddingHorizontal: 10, paddingVertical: 9, borderRadius: 999 },
-  sortText: { color: '#D8D8D8', fontSize: 13, fontWeight: '600' },
-  jumpBtnTrigger: { backgroundColor: '#2A2A2A', paddingHorizontal: 10, paddingVertical: 9, borderRadius: 999 },
-  jumpTriggerText: { color: 'white', fontSize: 13, fontWeight: '700' },
-  trashBtn: { backgroundColor: '#2A2A2A', paddingHorizontal: 10, paddingVertical: 9, borderRadius: 999 },
-  trashBtnActive: { backgroundColor: '#ff3b30' },
-  trashText: { color: 'white', fontWeight: 'bold', fontSize: 13 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingBottom: 8, gap: 6 },
+  pill: { backgroundColor: '#2A2A2A', paddingHorizontal: 10, paddingVertical: 9, borderRadius: 999 },
+  pillText: { color: '#E8E8E8', fontSize: 13, fontWeight: '700' },
+  back: { color: '#80B3FF', fontSize: 13, fontWeight: '700' },
+  trashActive: { backgroundColor: '#FF3B30' },
+  monthTitle: { flex: 1, color: 'white', fontSize: 16, fontWeight: '700', marginLeft: 4 },
   filterScroll: { flexGrow: 0, maxHeight: 52 },
-  filterRow: { paddingHorizontal: 16, paddingBottom: 8, gap: 8, alignItems: 'center' },
+  filterRow: { paddingHorizontal: 12, paddingBottom: 8, gap: 8, alignItems: 'center' },
   filterChip: { backgroundColor: '#222', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
   filterChipActive: { backgroundColor: '#007AFF' },
-  filterChipText: { color: '#aaa', fontSize: 13, fontWeight: '600' },
+  filterChipText: { color: '#AAA', fontSize: 13, fontWeight: '600' },
   filterChipTextActive: { color: 'white' },
-
-  headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 8 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  progress: { color: 'white', fontSize: 13, fontWeight: 'bold' },
-  cardArea: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  card: {
-    width: SW - 64, height: SH * 0.7,
-    borderRadius: 24, overflow: 'hidden',
-    backgroundColor: '#111',
-    justifyContent: 'center', alignItems: 'center',
-  },
-  cardImage: { width: '100%', height: '100%' },
-  videoCard: {
-    width: '100%',
-    height: '100%',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#1a1a1a',
-    paddingHorizontal: 32,
-  },
-  videoIcon: { fontSize: 48 },
-  videoTitle: { color: 'white', fontSize: 22, fontWeight: 'bold' },
-  videoSub: { color: '#999', fontSize: 14, textAlign: 'center', lineHeight: 20 },
-  hintBadge: {
-    position: 'absolute', top: 30,
-    paddingHorizontal: 16, paddingVertical: 8,
-    borderRadius: 8, borderWidth: 3,
-  },
-  hintLeft: { right: 20, borderColor: '#ff3b30', backgroundColor: 'rgba(255,59,48,0.8)' },
-  hintRight: { left: 20, borderColor: '#34c759', backgroundColor: 'rgba(52,199,89,0.8)' },
-  hintTop: { top: 20, alignSelf: 'center', left: '35%', borderColor: '#FFD700', backgroundColor: 'rgba(255,215,0,0.8)' },
-  hintText: { color: 'white', fontWeight: 'bold', fontSize: 16 },
-  btnRow: { flexDirection: 'row', justifyContent: 'center', gap: 20, padding: 30 },
-  btn: { width: 60, height: 60, borderRadius: 30, justifyContent: 'center', alignItems: 'center' },
-  btnDelete: { backgroundColor: '#ff3b30' },
-  btnFavorite: { backgroundColor: '#FFD700' },
-  btnKeep: { backgroundColor: '#34c759' },
-  btnUndo: { backgroundColor: '#888' },
-  btnDeleteActive: { borderWidth: 3, borderColor: '#ffd5d1', transform: [{ scale: 1.06 }] },
-  btnFavoriteActive: { borderWidth: 3, borderColor: '#fff4c2', transform: [{ scale: 1.06 }] },
-  btnText: { color: 'white', fontWeight: 'bold', fontSize: 12 },
   doneText: { color: 'white', fontSize: 24, fontWeight: 'bold' },
   doneSubText: { color: '#888', fontSize: 16 },
-  confirmBtn: { backgroundColor: '#ff3b30', paddingHorizontal: 30, paddingVertical: 14, borderRadius: 12, marginTop: 20 },
+  confirmBtn: { backgroundColor: '#FF3B30', paddingHorizontal: 30, paddingVertical: 14, borderRadius: 12, marginTop: 8, minWidth: 220, alignItems: 'center' },
+  secondaryBtn: { backgroundColor: '#444' },
   confirmText: { color: 'white', fontSize: 16, fontWeight: 'bold' },
-
-  jumpOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center', zIndex: 100 },
+  jumpOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center', zIndex: 100 },
   jumpBox: { backgroundColor: '#222', borderRadius: 16, padding: 24, width: '80%', alignItems: 'center', gap: 12 },
   jumpTitle: { color: 'white', fontSize: 18, fontWeight: 'bold' },
   jumpSub: { color: '#888', fontSize: 14 },

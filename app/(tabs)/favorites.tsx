@@ -1,15 +1,16 @@
+import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, Dimensions, FlatList, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { Alert, Dimensions, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
-import { loadFavorites as loadFavoriteItems, saveFavorites } from '@/lib/library-state';
+import { FAVORITES_ALBUM_NAME, loadFavorites as loadFavoriteItems, removeFavorite, type AssetRef } from '@/lib/library-state';
 import { theme } from '@/lib/theme';
 
-const IMG_SIZE = (Dimensions.get('window').width - 8) / 3;
+const IMG_SIZE = (Dimensions.get('window').width - 16) / 3 - 6;
 
 export default function FavoritesScreen() {
   const router = useRouter();
-  const [favorites, setFavorites] = useState([]);
+  const [favorites, setFavorites] = useState<AssetRef[]>([]);
   const [selectedUri, setSelectedUri] = useState<string | null>(null);
 
   const refreshFavorites = useCallback(async () => {
@@ -22,21 +23,15 @@ export default function FavoritesScreen() {
     }, [refreshFavorites])
   );
 
-  useEffect(() => {
-    void refreshFavorites();
-  }, [refreshFavorites]);
-
-  async function handleRemove(item) {
+  async function handleRemove(item: AssetRef) {
     Alert.alert('取消收藏', '要把这张照片从收藏中移除吗？', [
       { text: '取消', style: 'cancel' },
       {
         text: '移除', onPress: async () => {
-          const updated = favorites.filter(f => f.id !== item.id);
-          setFavorites(updated);
           if (selectedUri === item.uri) {
             setSelectedUri(null);
           }
-          await saveFavorites(updated);
+          setFavorites(await removeFavorite(item.id));
         }
       }
     ]);
@@ -50,7 +45,7 @@ export default function FavoritesScreen() {
         </TouchableOpacity>
         <View style={styles.headerCopy}>
           <Text style={styles.header}>收藏</Text>
-          <Text style={styles.headerSub}>留下来、不想再删掉的照片都会在这里</Text>
+          <Text style={styles.headerSub}>也会同步到“照片”App 的「{FAVORITES_ALBUM_NAME}」相簿</Text>
         </View>
       </View>
       {favorites.length === 0 ? (
@@ -69,7 +64,7 @@ export default function FavoritesScreen() {
           contentContainerStyle={styles.grid}
           renderItem={({ item }) => (
             <TouchableOpacity onPress={() => setSelectedUri(item.uri)} onLongPress={() => handleRemove(item)} >
-              <Image source={{ uri: item.uri }} style={styles.img} />
+              <Image source={{ uri: item.uri }} style={styles.img} contentFit="cover" recyclingKey={item.id} transition={100} />
             </TouchableOpacity>
           )}
         />
@@ -84,7 +79,7 @@ export default function FavoritesScreen() {
                 <Image
                     source={{ uri: selectedUri }}
                     style={styles.fullscreenImage}
-                    resizeMode="contain"
+                    contentFit="contain"
                 />
                 <Text style={styles.fullscreenHint}>点击任意处关闭</Text>
                 </TouchableOpacity>

@@ -1,9 +1,8 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as MediaLibrary from 'expo-media-library';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
+import { getLibraryIndex, type IndexedAsset } from '@/lib/media-index';
 import { theme } from '@/lib/theme';
 
 type OnThisDayGroup = {
@@ -14,19 +13,8 @@ type OnThisDayGroup = {
   label: string;
 };
 
-const ON_THIS_DAY_CACHE_KEY = 'onThisDayCache_v1';
-
 function formatDateLabel(date: Date) {
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
-}
-
-function getCacheKey(date: Date) {
-  return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
-function isValidDateForYear(year: number, monthIndex: number, day: number) {
-  const date = new Date(year, monthIndex, day);
-  return date.getFullYear() === year && date.getMonth() === monthIndex && date.getDate() === day;
 }
 
 function getDayRange(year: number, monthIndex: number, day: number) {
@@ -35,111 +23,32 @@ function getDayRange(year: number, monthIndex: number, day: number) {
   return { start, end };
 }
 
-function parseYearsParam(yearsParam: string | string[] | undefined) {
-  const raw = Array.isArray(yearsParam) ? yearsParam[0] : yearsParam;
-  if (!raw) {
-    return [];
+/** Count photos per year that were taken on the same month/day — all in memory. */
+function computeGroups(index: IndexedAsset[], date: Date): OnThisDayGroup[] {
+  const monthIndex = date.getMonth();
+  const day = date.getDate();
+  const counts = new Map<number, number>();
+  for (const asset of index) {
+    const d = new Date(asset.creationTime);
+    if (d.getMonth() === monthIndex && d.getDate() === day) {
+      counts.set(d.getFullYear(), (counts.get(d.getFullYear()) ?? 0) + 1);
+    }
   }
-
-  return raw
-    .split(',')
-    .map(value => Number(value))
-    .filter(value => Number.isFinite(value))
-    .sort((a, b) => b - a);
+  return Array.from(counts.entries())
+    .sort((a, b) => b[0] - a[0])
+    .map(([year, count]) => ({ year, count, ...getDayRange(year, monthIndex, day), label: `${year}/${monthIndex + 1}/${day}` }));
 }
 
 export default function OnThisDayScreen() {
   const router = useRouter();
-  const { years: yearsParam } = useLocalSearchParams();
-  const availableYears = useMemo(() => parseYearsParam(yearsParam), [yearsParam]);
   const [selectedDate, setSelectedDate] = useState(() => new Date());
-  const [groups, setGroups] = useState<OnThisDayGroup[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const readCachedGroups = useCallback(async (date: Date) => {
-    try {
-      const stored = await AsyncStorage.getItem(ON_THIS_DAY_CACHE_KEY);
-      const cache = stored ? JSON.parse(stored) : {};
-      return Array.isArray(cache[getCacheKey(date)]) ? cache[getCacheKey(date)] as OnThisDayGroup[] : null;
-    } catch {
-      return null;
-    }
-  }, []);
-
-  const writeCachedGroups = useCallback(async (date: Date, nextGroups: OnThisDayGroup[]) => {
-    try {
-      const stored = await AsyncStorage.getItem(ON_THIS_DAY_CACHE_KEY);
-      const cache = stored ? JSON.parse(stored) : {};
-      cache[getCacheKey(date)] = nextGroups;
-      await AsyncStorage.setItem(ON_THIS_DAY_CACHE_KEY, JSON.stringify(cache));
-    } catch {}
-  }, []);
-
-  const queryGroups = useCallback(async (date: Date) => {
-    const monthIndex = date.getMonth();
-    const day = date.getDate();
-    const nextGroups: OnThisDayGroup[] = [];
-
-    for (const year of availableYears) {
-      if (!isValidDateForYear(year, monthIndex, day)) {
-        continue;
-      }
-
-      const { start, end } = getDayRange(year, monthIndex, day);
-      let count = 0;
-      let hasMore = true;
-      let after: string | null = null;
-
-      while (hasMore) {
-        const result = await MediaLibrary.getAssetsAsync({
-          mediaType: 'photo',
-          sortBy: [['creationTime', false]],
-          createdAfter: start,
-          createdBefore: end,
-          first: 100,
-          after,
-        });
-
-        count += result.assets.length;
-        hasMore = result.hasNextPage;
-        after = result.endCursor;
-      }
-
-      if (count > 0) {
-        nextGroups.push({
-          year,
-          count,
-          start,
-          end,
-          label: `${year}/${monthIndex + 1}/${day}`,
-        });
-      }
-    }
-
-    return nextGroups;
-  }, [availableYears]);
-
-  const loadGroups = useCallback(async (date: Date) => {
-    setLoading(true);
-
-    const cached = await readCachedGroups(date);
-    if (cached) {
-      setGroups(cached);
-      setLoading(false);
-      setRefreshing(true);
-    }
-
-    const nextGroups = await queryGroups(date);
-    setGroups(nextGroups);
-    await writeCachedGroups(date, nextGroups);
-    setLoading(false);
-    setRefreshing(false);
-  }, [queryGroups, readCachedGroups, writeCachedGroups]);
+  const [index, setIndex] = useState<IndexedAsset[] | null>(null);
+  const loading = index === null;
+  const groups = useMemo(() => (index ? computeGroups(index, selectedDate) : []), [index, selectedDate]);
 
   useEffect(() => {
-    void loadGroups(selectedDate);
-  }, [loadGroups, selectedDate]);
+    void getLibraryIndex().then(setIndex);
+  }, []);
 
   function shiftDate(days: number) {
     setSelectedDate(prev => {
@@ -174,7 +83,6 @@ export default function OnThisDayScreen() {
         </TouchableOpacity>
         <View style={styles.dateCenter}>
           <Text style={styles.dateText}>{formatDateLabel(selectedDate)}</Text>
-          {refreshing ? <Text style={styles.refreshText}>正在刷新缓存...</Text> : null}
         </View>
         <TouchableOpacity style={styles.arrowBtn} onPress={() => shiftDate(1)}>
           <Text style={styles.arrowText}>›</Text>
@@ -262,7 +170,6 @@ const styles = StyleSheet.create({
   arrowText: { color: theme.colors.accentDeep, fontSize: 28, lineHeight: 30 },
   dateCenter: { alignItems: 'center', flex: 1 },
   dateText: { color: theme.colors.text, fontSize: 24, fontWeight: 'bold' },
-  refreshText: { color: theme.colors.muted, fontSize: 12, marginTop: 4 },
   summaryCard: { backgroundColor: theme.colors.darkSurface, borderRadius: 20, padding: 18, marginBottom: 16 },
   summaryTitle: { color: theme.colors.darkText, fontSize: 18, fontWeight: '700' },
   summarySub: { color: theme.colors.darkMuted, fontSize: 14, marginTop: 6, lineHeight: 20 },

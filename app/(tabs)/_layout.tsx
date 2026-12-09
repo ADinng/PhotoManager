@@ -33,11 +33,11 @@ export default function TabLayout() {
       />
       <Tabs.Screen
         name="favorites"
-        options={{ title: '收藏', unmountOnBlur: true, tabBarIcon: ({ color }) => <TabIcon emoji="⭐" color={color} /> }}
+        options={{ title: '收藏', tabBarIcon: ({ color }) => <TabIcon emoji="⭐" color={color} /> }}
       />
       <Tabs.Screen
         name="trash"
-        options={{ title: '垃圾桶', unmountOnBlur: true, tabBarIcon: ({ color }) => <TabIcon emoji="🗑" color={color} /> }}
+        options={{ title: '垃圾桶', tabBarIcon: ({ color }) => <TabIcon emoji="🗑" color={color} /> }}
       />
       <Tabs.Screen
         name="stats"

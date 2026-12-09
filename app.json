@@ -9,7 +9,11 @@
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.adinng.photomanager",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -19,7 +23,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.adinng.photomanager"
     },
     "web": {
       "output": "static",
@@ -27,6 +32,15 @@
     },
     "plugins": [
       "expo-router",
+      "./plugins/withMinPodsDeploymentTarget",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "PhotoManager 需要访问你的照片，帮你逐张整理、收藏和删除。照片只在手机本地处理，不会上传。",
+          "savePhotosPermission": "PhotoManager 需要把收藏的照片放进「PhotoManager 收藏」相簿。",
+          "isAccessMediaLocationEnabled": false
+        }
+      ],
       [
         "expo-splash-screen",
         {
@@ -38,7 +52,9 @@
             "backgroundColor": "#000000"
           }
         }
-      ]
+      ],
+      "expo-font",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,
