@@ -56,6 +56,8 @@ lib/
 └── theme.ts               # Colors
 docs/INSTALL.md            # All the ways to get the app on a phone
 scripts/clean-ios-cache.sh # Show/free regenerable Xcode build caches
+scripts/ios-release.sh     # Build Release + install on a USB iPhone (npm run ios:release)
+plugins/                   # Expo config plugins (Pods deployment-target fix for new Xcode)
 eas.json                   # EAS Build profiles (development / preview / production)
 ```
 
@@ -76,7 +78,7 @@ npm run doctor       # expo-doctor: dependency / config health
 |---|---|
 | `npm start` / `npm run start:clear` | Start Metro (`--clear` resets the bundler cache) |
 | `npm run ios:device` | Local dev-client build onto a USB-connected iPhone |
-| `npm run ios:release` | Local standalone Release build (no Metro needed on the phone) |
+| `npm run ios:release` | Local standalone Release build + install on a USB iPhone (`scripts/ios-release.sh`, free Apple ID OK) |
 | `npm run build:dev` / `build:preview` / `build:prod` | EAS cloud builds |
 | `npm run submit:ios` | Upload the latest production build to TestFlight |
 | `npm run typecheck` / `lint` / `check` | Static checks |

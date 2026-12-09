@@ -83,19 +83,31 @@ npm run submit:ios         # uploads to App Store Connect → install with the T
 
 This bundles the JavaScript into the app, so it opens without your Mac.
 
-1. Point the command-line tools at the full Xcode (this machine currently points at the Command Line Tools only):
+1. Point the command-line tools at the full Xcode (check with `xcode-select -p`; it must end in `Xcode.app/Contents/Developer`):
    ```bash
    sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
    ```
-2. In Xcode → Settings → Accounts, add your Apple ID.
-3. Plug in the iPhone, unlock it and tap **Trust**.
-4. Build and install:
+2. In **Xcode → Settings… (⌘,) → Accounts → +**, add your Apple ID. *Settings* is in the menu bar at the top of the screen, not in the project window.
+3. Still in Accounts: select your Apple ID → **Manage Certificates… → + → Apple Development → Done**.
+4. On the iPhone: **Settings → Privacy & Security → Developer Mode → On** (the phone restarts).
+5. Plug in the iPhone, unlock it and tap **Trust This Computer**.
+6. Build and install:
    ```bash
-   npm run ios:release        # expo run:ios --device --configuration Release
+   npm run ios:release        # scripts/ios-release.sh: prebuild if needed → xcodebuild Release → devicectl install
    ```
-5. The first time, on the phone, go to **Settings → General → VPN & Device Management → your Apple ID → Trust**.
+   The script finds the signing team from your certificate and the first connected iPhone automatically (override with `TEAM_ID=… DEVICE_ID=…`).
+7. The first time, on the phone, go to **Settings → General → VPN & Device Management → your Apple ID → Trust**.
 
-With a free Apple ID the app stops opening after 7 days. Re-run step 4 to renew it; your progress, favorites and trash list are kept. Afterwards you can free the disk space (see below).
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `security find-identity -v -p codesigning` says **0 valid identities** even though the certificate exists | The Mac lacks Apple's current intermediate certificate. Download [AppleWWDRCAG3.cer](https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer) and double-click it (or `security add-certificates -k ~/Library/Keychains/login.keychain-db AppleWWDRCAG3.cer`). |
+| `expo run:ios`: *Can't determine id of Simulator app* | Expo's helper needs the iOS Simulator. Use `npm run ios:release`, which calls xcodebuild directly. |
+| *The iOS deployment target … is set to 9.0, but the range … is 15.0 to …* | Fixed by `plugins/withMinPodsDeploymentTarget.js`. If `ios/` predates it, run `rm -rf ios` and build again. |
+| *No connected iPhone found* | Unlock the phone, re-plug the cable, tap Trust; check `xcrun devicectl list devices`. |
+
+With a free Apple ID the app stops opening after 7 days. Re-run step 6 to renew it; your progress, favorites and trash list are kept. Afterwards you can free the disk space (see below).
 
 ## E. Local Debug / dev-client build (for coding, no paid account)
 

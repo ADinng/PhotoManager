@@ -9,7 +9,7 @@
     "lint": "expo lint",
     "start:clear": "expo start --clear",
     "ios:device": "expo run:ios --device",
-    "ios:release": "expo run:ios --device --configuration Release",
+    "ios:release": "bash scripts/ios-release.sh",
     "build:dev": "eas build --platform ios --profile development",
     "build:preview": "eas build --platform ios --profile preview",
     "build:prod": "eas build --platform ios --profile production",
